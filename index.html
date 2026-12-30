@@ -65,13 +65,13 @@ async function openBook(){
     const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
     data=await new Response(stream).json();
   }else data=JSON.parse(new TextDecoder().decode(bytes));
-  const {css,js,lex,guide,map,icon}=data;
-  if(!lex?.length||!guide||!map||!js||!css) throw Error("incomplete");
+  const {css,js,lex,guide,items,combos,map,icon}=data;
+  if(!lex?.length||!guide||!items||!combos||!map||!js||!css) throw Error("incomplete");
   if(icon) for(const rel of ["icon","apple-touch-icon"]){
     const link=document.createElement("link"); link.rel=rel; link.href=icon;document.head.append(link);
   }
   const sheet=document.createElement("style");sheet.textContent=css;document.head.append(sheet);
-  window.lex=lex;window.guide=guide;
+  window.lex=lex;window.guide=guide;window.items=items;window.combos=combos;
   const chunks=new Map(),pending=new Map(),urls=new Map(),inflight=new Map();
   function remember(id,array){
     chunks.set(id,array);
@@ -164,3 +164,4 @@ openBook().catch(error=>{
 </script>
 </body>
 </html>
+
