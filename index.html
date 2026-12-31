@@ -14,14 +14,14 @@
 #opening{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;padding:24px;text-align:center;color:#1c1c1e;background:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;z-index:1000}
 #opening h1{font-size:26px;letter-spacing:-.04em;margin:16px auto 8px}
 #opening p{font-size:16px;line-height:1.6;color:#656569;margin:0;word-break:keep-all;max-width:300px}
-#opening button{border:0;background:#007aff;color:white;font-size:16px;border-radius:24px;min-height:46px;margin:24px 0;padding:0 28px;cursor:pointer}
+#opening button{border:0;background:linear-gradient(110deg,#3259df,#7340dd 60%,#6438d9);color:white;font-size:16px;border-radius:24px;min-height:46px;margin:24px 0;padding:0 28px;cursor:pointer}
 img[data-pic]:not([src]){opacity:0}
 @media(prefers-color-scheme:dark){#opening{background:#101012;color:white}#opening p{color:#bdbdc2}}
 </style>
 </head>
 <body>
 <section id="opening">
-<svg viewBox="0 0 52 52" width="60" height="60" aria-hidden="true"><rect width="52" height="52" rx="13" fill="#007aff"/><path d="M24.6 17C21 14 16 13 9 15v23c5-1.6 10-1 15.6 1.5Zm2.8 0C31 14 36 13 43 15v23c-5-1.6-10-1-15.6 1.5Z" fill="#fff"/></svg>
+<svg viewBox="0 0 52 52" width="60" height="60" aria-hidden="true"><defs><linearGradient id="iris" x2="1" y2=".35"><stop stop-color="#3259df"/><stop offset=".65" stop-color="#884fee"/><stop offset="1" stop-color="#6338d9"/></linearGradient></defs><rect width="52" height="52" rx="13" fill="url(#iris)"/><g fill="white"><circle cx="14" cy="9" r=".8"/><circle cx="39" cy="8" r="1.2"/><circle cx="34" cy="11" r=".6"/><circle cx="11" cy="43" r=".75"/></g><path d="M24.6 17C21 14 16 13 9 15v23c5-1.6 10-1 15.6 1.5Zm2.8 0C31 14 36 13 43 15v23c-5-1.6-10-1-15.6 1.5Z" fill="#fff"/></svg>
 <h1>그림 단어장</h1><p id="load-msg" role="status">단어장을 열고 있어요.</p>
 <button hidden type="button" id="retry">다시 시도</button>
 <noscript>브라우저에서 자바스크립트를 켜 주세요.</noscript></section>
@@ -61,7 +61,7 @@ async function openBook(){
     if(!window.DecompressionStream)throw Error('gzip');
     return new Response(new Blob([opened]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
   }
-  const {lex,icon,files,css,js,map,initial,coverPics}=await packet("packs/catalog/aad15794790cba3aec06.bin");
+  const {lex,icon,files,css,js,map,initial,coverPics}=await packet("packs/catalog/a2f924744b0a781d471d.bin");
   if(!lex?.length||!files||!map||!css||!js)throw Error("catalog");
   window.coverPics=coverPics;window.lex=lex;window.guide={};window.items={};window.combos={};
   function put(rows){
