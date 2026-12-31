@@ -53,104 +53,235 @@ if(!window.crypto?.subtle){
 async function openBook(){
   const key=await crypto.subtle.importKey("raw",Uint8Array.from(atob(code.replace(/-/g,"+").replace(/_/g,"/")+"="),ch=>ch.charCodeAt(0)),"AES-GCM",false,["decrypt"]);
   const unlock=raw=>crypto.subtle.decrypt({name:"AES-GCM",iv:raw.subarray(0,12)},key,raw.subarray(12));
-  const source=await fetch("book.bin",{cache:"no-cache",referrerPolicy:"no-referrer"});
-  if(!source.ok) throw Error("book");
-  const bytes=new Uint8Array(await unlock(new Uint8Array(await source.arrayBuffer())));
-  let data;
-  if(bytes[0]===31&&bytes[1]===139){
-    if(!window.DecompressionStream){
-      message("Safari 또는 Chrome을 최신 버전으로 업데이트해 주세요.");
-      return;
+  async function packet(file){
+    const r=await fetch(file,{referrerPolicy:'no-referrer'});
+    if(!r.ok)throw Error("missing pack");
+    const raw=new Uint8Array(await r.arrayBuffer());
+    const opened=await unlock(raw);
+    if(!window.DecompressionStream)throw Error('gzip');
+    return new Response(new Blob([opened]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+  }
+  const {lex,icon,files,css,js,map,initial,coverPics}=await packet("packs/catalog/aad15794790cba3aec06.bin");
+  if(!lex?.length||!files||!map||!css||!js)throw Error("catalog");
+  window.coverPics=coverPics;window.lex=lex;window.guide={};window.items={};window.combos={};
+  function put(rows){
+    for(const [id,k,en,kr,h,guide,quiz,combos] of rows){
+      const x=lex[id];x[3]=en;x[4]=kr;x[5]=h;
+      window.guide[k]=guide;window.items[k]=quiz;window.combos[k]=combos
     }
-    const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-    data=await new Response(stream).json();
-  }else data=JSON.parse(new TextDecoder().decode(bytes));
-  const {css,js,lex,guide,items,combos,map,icon}=data;
-  if(!lex?.length||!guide||!items||!combos||!map||!js||!css) throw Error("incomplete");
+  }
+  put(initial);
+  const waiting=new Map(),completed=new Set();
+  let dictionary=null;
+  async function receive(d){
+    if(!Object.hasOwn(files,d))throw Error("no such deck");
+    if(waiting.has(d))return waiting.get(d);
+    const job=(async()=>{
+      const part=files[d],payload=await packet(part.url);
+      if(payload.tag!==d)throw Error("pack id");
+      const rows=payload.entries;
+      if(d==='search'){
+        if(!rows||Object.keys(rows).length!==lex.length||lex.some(([pack,w])=>!rows[pack+'/'+w]))throw Error('invalid search index');
+        dictionary=rows;return dictionary
+      }
+      if(!Array.isArray(rows)||rows.length!==part.count)throw Error("pack size");
+      const seen=new Set();
+      for(const [i,k,en,kr,h,guide,quiz,combos] of rows){
+        const x=lex[i];
+        if(!x||x[0]!==d||x[0]+'/'+x[1]!==k||seen.has(k)||!en||!kr||typeof h!=='string'||guide?.length!==7||!quiz?.m||!combos?.length)throw Error('stale pack');
+        seen.add(k)
+      }
+      put(rows);completed.add(d)
+    })().finally(()=>waiting.delete(d));
+    waiting.set(d,job);
+    return job
+  }
+  window.deckIO={
+    async ensure(d){if(!completed.has(d))await receive(d)},
+    async search(){return dictionary||receive('search')}
+  };
+
   if(icon) for(const rel of ["icon","apple-touch-icon"]){
     const link=document.createElement("link"); link.rel=rel; link.href=icon;document.head.append(link);
   }
   const sheet=document.createElement("style");sheet.textContent=css;document.head.append(sheet);
-  window.lex=lex;window.guide=guide;window.items=items;window.combos=combos;
-  const chunks=new Map(),pending=new Map(),urls=new Map(),inflight=new Map();
-  function remember(id,array){
-    chunks.set(id,array);
-    if(chunks.size>4)chunks.delete(chunks.keys().next().value);
-    return array;
-  }
-  async function record(file,off,len){
-    if(chunks.has(file))return chunks.get(file).subarray(off,off+len);
-    if(pending.has(file))return (await pending.get(file)).subarray(off,off+len);
-    if(file==="art00.bin"){
-      const task=fetch(file).then(async response=>{
-        if(!response.ok)throw Error("illustration");
-        return remember(file,new Uint8Array(await response.arrayBuffer()));
-      }).finally(()=>pending.delete(file));
-      pending.set(file,task);
-      return (await task).subarray(off,off+len);
+  // The encrypted image manifest is extended in place as each word pack arrives.
+  (()=>{
+    const selector='img[data-pic]', MiB=1024*1024;
+    const chunks=new Map(), urls=new Map(), owners=new Map(), labels=new WeakMap();
+    const queued=new Set(), busy=new Set(), files=new Set(), retries=new Map();
+    let total=0, urlSize=0, slots=0, planned=false;
+
+    function touch(cache,id){
+      const value=cache.get(id);
+      cache.delete(id);cache.set(id,value);
+      return value;
     }
-    const res=await fetch(file,{headers:{Range:"bytes="+off+"-"+(off+len-1)}});
-    if(!res.ok)throw Error("illustration");
-    const bytes=new Uint8Array(await res.arrayBuffer());
-    if(res.status===206&&bytes.length===len)return bytes;
-    if(res.status!==200||bytes.length<off+len)throw Error("range");
-    return remember(file,bytes).subarray(off,off+len);
-  }
-  const selector="img[data-pic]";
-  async function photo(id){
-    if(urls.has(id))return urls.get(id);
-    if(inflight.has(id))return inflight.get(id);
-    const get=(async()=>{
-      const raw=await record(...map[id]);
-      const url=URL.createObjectURL(new Blob([await unlock(raw)],{type:"image/webp"}));
-      urls.set(id,url);
-      if(urls.size>160){
-        const active=new Set(Array.from(document.querySelectorAll(selector),node=>node.dataset.pic));
-        for(const [key,old] of urls)if(!active.has(key)){
-          URL.revokeObjectURL(old);urls.delete(key);if(urls.size<=100)break;
-        }
+    function dropFile(file){
+      if(chunks.has(file)){total-=chunks.get(file).byteLength;chunks.delete(file)}
+    }
+    function remember(file,bytes){
+      if(bytes.byteLength>24*MiB)return;
+      dropFile(file);
+      chunks.set(file,bytes);total+=bytes.byteLength;
+      while(total>24*MiB)dropFile(chunks.keys().next().value);
+    }
+    function trim(){
+      if(urls.size<=96&&urlSize<=8*MiB)return;
+      for(const [id,entry] of urls){
+        if(owners.has(id))continue;
+        URL.revokeObjectURL(entry.src);urls.delete(id);urlSize-=entry.size;
+        if(urls.size<=96&&urlSize<=8*MiB)break;
       }
-      return url;
-    })().finally(()=>inflight.delete(id));
-    inflight.set(id,get);
-    return get;
-  }
-  let active=0;const queue=[];
-  function schedule(){
-    while(active<6&&queue.length){
-      const img=queue.shift();
-      if(!img.isConnected)continue;
-      active++;
-      photo(img.dataset.pic).then(url=>{if(img.isConnected)img.src=url;}).catch(()=>{
-        if(!img.isConnected)return;
-        const attempt=Number(img.dataset.retry||0)+1;
-        if(attempt<3){img.dataset.retry=attempt;setTimeout(()=>add(img),800*attempt);}
-        else{
-          img.dataset.failed="true";img.style.opacity="1";
-          img.alt="그림을 누르면 다시 불러와요";
-          img.addEventListener("click",e=>{e.stopPropagation();img.dataset.retry=0;delete img.dataset.failed;add(img);},{once:true});
+    }
+    function show(img,entry){
+      if(!img.isConnected)return;
+      img.alt=labels.get(img)||'';
+      delete img.dataset.retry;delete img.dataset.failed;img.style.opacity='';
+      img.src=entry.src;
+    }
+    function failure(id){
+      const group=owners.get(id);
+      if(!group?.size)return;
+      let again=false;
+      for(const img of group){
+        if(!img.isConnected)continue;
+        const n=Number(img.dataset.retry||0)+1;img.dataset.retry=n;
+        if(n<3){again=true;continue}
+        img.dataset.failed='1';img.style.opacity='1';img.alt='그림을 눌러 다시 불러오기';
+      }
+      if(again&&!retries.has(id)){
+        const n=Number(group.values().next().value.dataset.retry||1);
+        retries.set(id,setTimeout(()=>{
+          retries.delete(id);
+          if(owners.has(id)&&!urls.has(id)){queued.add(id);plan()}
+        },600*n));
+      }
+    }
+    function retry(img){
+      if(!img?.dataset.failed||!img.isConnected)return;
+      const id=img.dataset.pic;
+      delete img.dataset.failed;img.dataset.retry=0;
+      if(urls.has(id))show(img,touch(urls,id));
+      else if(owners.has(id)&&!busy.has(id)){queued.add(id);plan()}
+    }
+    document.addEventListener('click',e=>{
+      if(e.target.matches?.('img[data-pic][data-failed]')){
+        e.preventDefault();e.stopPropagation();retry(e.target);
+      }
+    },true);
+    window.addEventListener('online',()=>document.querySelectorAll('img[data-pic][data-failed]').forEach(retry));
+
+    // At most one fetch per art file. If a host ignores Range, all waiters
+    // reuse its whole response instead of downloading another copy.
+    async function load(batch,urgent){
+      const {file,start}=batch[0],end=batch[batch.length-1].end;
+      let bytes,base=0,whole=false,valid=false;
+      if(chunks.has(file))bytes=touch(chunks,file);
+      else{
+        const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
+        try{
+          const res=await fetch(file,{headers:file.startsWith('packs/covers/')?{}:{Range:'bytes='+start+'-'+(end-1)},
+            referrerPolicy:'no-referrer',priority:urgent?'high':'low',signal:controller.signal});
+          if(res.status!==200&&res.status!==206)throw Error('art status');
+          bytes=new Uint8Array(await res.arrayBuffer());
+          if(res.status===206){
+            base=start;
+            if(bytes.length!==end-start)throw Error('art range');
+          }else{
+            whole=true;
+            if(bytes.length<end)throw Error('art size');
+          }
+        }finally{clearTimeout(timer)}
+      }
+      await Promise.all(batch.map(async part=>{
+        const {id,start,end}=part;
+        try{
+          const decoded=await unlock(bytes.subarray(start-base,end-base));
+          valid=true;
+          if(!owners.has(id))return;
+          const entry={src:URL.createObjectURL(new Blob([decoded],{type:'image/webp'})),size:decoded.byteLength};
+          urls.set(id,entry);urlSize+=entry.size;
+          for(const img of owners.get(id))show(img,entry);
+          trim();
+        }catch{failure(id)}
+      }));
+      if(whole&&valid)remember(file,bytes);
+      if(!valid)dropFile(file);
+    }
+    function plan(){
+      if(!planned){planned=true;queueMicrotask(pump)}
+    }
+    function pump(){
+      planned=false;
+      while(slots<5&&queued.size){
+        const available=[];
+        for(const id of queued){
+          if(!owners.has(id)||busy.has(id)||urls.has(id)){queued.delete(id);continue}
+          const row=map[id];
+          if(!row){queued.delete(id);failure(id);continue}
+          const [file,start,len]=row;
+          if(files.has(file))continue;
+          const urgent=Array.from(owners.get(id)).some(img=>!isLazy(img));
+          available.push({id,file,start,end:start+len,urgent});
         }
-      }).finally(()=>{active--;schedule();});
+        const first=available.find(p=>p.urgent)||available[0];
+        if(!first||(!first.urgent&&slots>=4))return;
+        const batch=[first];
+        // A visible strip of contiguous thumbnails can share a single small
+        // range. Never wait for thumbnail bytes to start the main card.
+        if(!first.urgent&&!chunks.has(first.file)){
+          for(const p of available.filter(p=>p.file===first.file&&p.start>first.start).sort((a,b)=>a.start-b.start)){
+            if(p.start!==batch[batch.length-1].end||p.end-first.start>384*1024||batch.length>=8)break;
+            batch.push(p);
+          }
+        }
+        for(const p of batch){queued.delete(p.id);busy.add(p.id)}
+        slots++;files.add(first.file);
+        load(batch,first.urgent).catch(()=>batch.forEach(p=>failure(p.id))).finally(()=>{
+          slots--;files.delete(first.file);
+          for(const p of batch)busy.delete(p.id);
+          plan();
+        });
+      }
     }
-  }
-  function add(img){if(!img.isConnected||img.hasAttribute("src"))return;queue.push(img);schedule();}
-  const lazy=window.IntersectionObserver?new IntersectionObserver(entries=>{
-    for(const e of entries)if(e.isIntersecting){lazy.unobserve(e.target);add(e.target);}
-  },{rootMargin:"240px"}):null;
-  function watch(img){
-    if(img.loading==="lazy"&&lazy)lazy.observe(img);else add(img);
-  }
-  function images(node,fn){
-    if(node.nodeType!==1)return;
-    if(node.matches(selector))fn(node);else node.querySelectorAll(selector).forEach(fn);
-  }
-  new MutationObserver(changes=>{
-    for(const ch of changes){
-      for(const node of ch.removedNodes)images(node,img=>lazy?.unobserve(img));
-      for(const node of ch.addedNodes)images(node,watch);
+    function enter(img){
+      if(!img.isConnected)return;
+      const id=img.dataset.pic;
+      if(!labels.has(img))labels.set(img,img.alt);
+      if(!owners.has(id))owners.set(id,new Set());
+      owners.get(id).add(img);
+      if(urls.has(id)){show(img,touch(urls,id));return}
+      if(!busy.has(id)&&!retries.has(id)&&!img.dataset.failed)queued.add(id);
+      plan();
     }
-  }).observe(document.body,{childList:true,subtree:true});
-  window.addEventListener("online",()=>document.querySelectorAll("img[data-failed]").forEach(img=>{img.dataset.retry=0;delete img.dataset.failed;add(img);}));
+    function leave(img){
+      const id=img.dataset.pic,group=owners.get(id);
+      if(!group?.delete(img))return;
+      img.removeAttribute('src');
+      if(!group.size){
+        owners.delete(id);queued.delete(id);
+        if(retries.has(id)){clearTimeout(retries.get(id));retries.delete(id)}
+        trim();
+      }
+    }
+    const isLazy=img=>img.loading==='lazy'||!!img.closest('.thumb,.smallArt');
+    const lazy=window.IntersectionObserver?new IntersectionObserver(entries=>{
+      for(const e of entries){if(e.isIntersecting)enter(e.target);else leave(e.target)}
+    },{rootMargin:'220px 120px'}):null;
+    function watch(img){if(isLazy(img)&&lazy)lazy.observe(img);else enter(img)}
+    function images(node,fn){
+      if(node.nodeType!==1)return;
+      if(node.matches(selector))fn(node);else node.querySelectorAll(selector).forEach(fn);
+    }
+    new MutationObserver(changes=>{
+      for(const ch of changes){
+        for(const node of ch.removedNodes)images(node,img=>{lazy?.unobserve(img);leave(img)});
+        for(const node of ch.addedNodes)images(node,watch);
+      }
+    }).observe(document.body,{childList:true,subtree:true});
+    document.querySelectorAll(selector).forEach(watch);
+  })();
   const app=document.createElement("script");
   app.textContent=js;document.body.append(app);app.remove();
   if(!document.querySelector("main").childElementCount)throw Error("render");
@@ -164,4 +295,5 @@ openBook().catch(error=>{
 </script>
 </body>
 </html>
+
 
